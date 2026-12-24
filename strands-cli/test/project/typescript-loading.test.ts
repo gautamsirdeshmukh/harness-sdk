@@ -888,6 +888,7 @@ agent.model = new ExpiredModel()
     const authored = source()
     await writeFile(project().entrypoint, authored)
     const backend = await open()
+    await expect(backend.contextWindowInfo()).resolves.toMatchObject({ tokens: 10_000, source: 'harnessCap' })
     const original = (await pids())[0]!
     expect(await answer(backend, 'first')).toContain(`PID=${original};original;first`)
     await writeFile(join(root, 'value.ts'), "export const value = 'rejected'\n")

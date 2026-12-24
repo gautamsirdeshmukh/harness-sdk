@@ -722,6 +722,7 @@ agent.name = "Customized"
 
     expect(backend.name).toBe('Customized')
     expect(backend.info().model).toBe('source-reload-test')
+    expect(backend.contextWindowInfo()).toEqual({ tokens: 1_000, source: 'harnessCap' })
     expect(backend.sourceSelection()).toBeUndefined()
     expect(backend.reconstructable()).toBe(false)
     expect(await turn(backend)).toContainEqual(

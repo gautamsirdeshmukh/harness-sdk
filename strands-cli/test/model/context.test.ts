@@ -1,4 +1,4 @@
-import type { Agent } from '@strands-agents/sdk'
+import { Agent } from '@strands-agents/sdk'
 import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 import { AnthropicModel } from '@strands-agents/sdk/models/anthropic'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -49,17 +49,47 @@ describe('context window limits', () => {
     expect(discover).toHaveBeenCalledTimes(2)
   })
 
-  it('retries unavailable metadata after falling back to the model config', async () => {
+  it('retries unavailable metadata after falling back to the SDK default', async () => {
     const discover = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(1_000_000)
-    const model = new AnthropicModel({ modelId: 'claude-test', apiKey: 'test-key', contextWindowLimit: 100_000 })
+    const model = new AnthropicModel({ modelId: 'claude-sonnet-4-6', apiKey: 'test-key' })
     const runtime = new AgentModelRuntime({ model } as unknown as Agent, {
-      initialModel: 'anthropic/claude-test',
+      initialModel: 'anthropic/claude-sonnet-4-6',
       discoverContextWindow: discover,
     })
 
-    await expect(runtime.contextWindow()).resolves.toBe(100_000)
+    await expect(runtime.contextWindow()).resolves.toBe(contextWindowLimit(model))
     await expect(runtime.contextWindow()).resolves.toBe(1_000_000)
     expect(discover).toHaveBeenCalledTimes(2)
+  })
+
+  it('honors the configured cap, bounded by the current model, without changing the requested cap', async () => {
+    const modelId = 'global.openai.gpt-6-astra'
+    const model = new BedrockModel({ modelId, contextWindowLimit: 64_000 })
+    const runtime = new AgentModelRuntime(new Agent({ model, printer: false }), {
+      initialModel: `bedrock/${modelId}`,
+      discoverContextWindow: vi.fn().mockResolvedValue(1_050_000),
+    })
+    await expect(runtime.contextWindowInfo()).resolves.toEqual({
+      tokens: 64_000,
+      source: 'harnessCap',
+    })
+    await expect(runtime.contextWindow()).resolves.toBe(64_000)
+    model.updateConfig({ contextWindowLimit: 2_000_000 })
+    await expect(runtime.contextWindowInfo()).resolves.toEqual({ tokens: 1_050_000, source: 'modelLimit' })
+    await expect(runtime.contextWindow()).resolves.toBe(1_050_000)
+    expect(model.getConfig().contextWindowLimit).toBe(2_000_000)
+    model.updateConfig({ contextWindowLimit: 1_050_000 })
+    await expect(runtime.contextWindowInfo()).resolves.toEqual({ tokens: 1_050_000, source: 'modelDefault' })
+  })
+
+  it('shows the smaller model limit and recovers the same cap when the model switches back', async () => {
+    const model = new BedrockModel({ modelId: 'global.openai.gpt-6-astra', contextWindowLimit: 256_000 })
+    const runtime = new AgentModelRuntime(new Agent({ model, printer: false }))
+    await expect(runtime.contextWindowInfo()).resolves.toEqual({ tokens: 256_000, source: 'harnessCap' })
+    model.updateConfig({ modelId: 'anthropic.claude-3-5-haiku-20241022-v1:0' })
+    await expect(runtime.contextWindowInfo()).resolves.toEqual({ tokens: 200_000, source: 'modelLimit' })
+    model.updateConfig({ modelId: 'global.openai.gpt-6-astra' })
+    await expect(runtime.contextWindowInfo()).resolves.toEqual({ tokens: 256_000, source: 'harnessCap' })
   })
 
   it('refreshes the Ollama allocation while sharing concurrent lookups', async () => {

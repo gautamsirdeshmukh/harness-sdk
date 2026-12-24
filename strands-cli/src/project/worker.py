@@ -25,6 +25,7 @@ from strands import Agent, tool
 from strands.hooks import HookOrder
 from strands.hooks.events import BeforeModelCallEvent, BeforeToolCallEvent
 from strands.models import Model
+from strands.models._defaults import get_context_window_limit
 from strands.session import FileSessionManager, S3SessionManager, SnapshotSessionManager
 from strands.storage import InMemoryStorage, LocalFileStorage, S3Storage
 from strands.storage import storage as storage_types
@@ -685,6 +686,20 @@ class Runtime:
             None,
         )
 
+    def context_window_info(self):
+        model = self.agent.model
+        tokens = model.context_window_limit
+        if not tokens or tokens <= 0:
+            return {}
+        config = model.get_config()
+        if isinstance(config, dict) and (config.get("context_window_limit") or config.get("model_info")):
+            default = get_context_window_limit(config.get("model_id", ""))
+            if default is not None and default < tokens:
+                return {"tokens": default, "source": "modelLimit"}
+            if default != tokens:
+                return {"tokens": tokens, "source": "harnessCap"}
+        return {"tokens": tokens, "source": "modelDefault"}
+
     def state(self):
         model = self.options.get("model")
         model_specifier = self.options.get(
@@ -708,6 +723,7 @@ class Runtime:
             "reconstructable": callable(self.factory),
             "description": self.agent.description or "",
             "model": model,
+            **({"contextWindowInfo": window} if (window := self.context_window_info()) else {}),
             **({"modelSpecifier": model_specifier} if isinstance(model_specifier, str) else {}),
             "thinking": thinking,
             **(
@@ -793,7 +809,7 @@ class Runtime:
         )
         context = {
             "currentTokens": self.reported_context_tokens,
-            "contextWindow": self.agent.model.context_window_limit,
+            "contextWindow": self.context_window_info().get("tokens"),
         }
         return {key: value for key, value in context.items() if value is not None}
 
@@ -846,7 +862,7 @@ class Runtime:
                     context = {
                         "currentTokens": result.context_size,
                         "projectedTokens": result.projected_context_size,
-                        "contextWindow": self.agent.model.context_window_limit,
+                        "contextWindow": self.context_window_info().get("tokens"),
                     }
                     invocations = getattr(result.metrics, "agent_invocations", [])
                     cycles = getattr(invocations[-1], "cycles", []) if invocations else []

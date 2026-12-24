@@ -2309,6 +2309,7 @@ describe('ChatController', () => {
     const nextId = 'bedrock/next-model'
     let currentModel = currentId
     target.info = () => ({ model: currentModel })
+    target.contextWindowInfo = () => ({ tokens: 32_768, source: 'modelDefault' })
     target.listModels = () => [
       { id: currentId, name: 'Current Model', description: 'current', active: true },
       { id: nextId, name: 'Next Model', description: 'other model' },
@@ -2345,13 +2346,19 @@ describe('ChatController', () => {
       rows: [{ label: 'Current Model' }, { label: 'Next Model', badge: { text: 'current', tone: 'success' } }],
     })
     expect(controller.getSnapshot().runtime.model).toBe(nextId)
+    expect(controller.getSnapshot().notices).toMatchObject([
+      { status: 'delivered', text: 'bedrock/next-model · 32,768 context (model default)' },
+    ])
     expect(controller.getSnapshot().context).toEqual({})
   })
 
   it('continues to effort after selecting a model that supports it', async () => {
     const target = backend()
     let model = 'bedrock/current-model'
-    target.info = () => ({ model, effort: 'Low' })
+    let effort = 'Low'
+    target.info = () => ({ model, effort })
+    target.contextWindowInfo = () => ({ tokens: 64_000, source: 'harnessCap' })
+    target.setEffort = async () => (effort = 'High')
     target.listModels = () => [
       { id: model, name: 'Current Model', description: '', active: true },
       { id: 'bedrock/next-model', name: 'Next Model', description: '' },
@@ -2375,6 +2382,66 @@ describe('ChatController', () => {
       kind: 'effort',
       body: 'bedrock/next-model\nbedrock/next-model',
     })
+    const context = '64k context (harness cap)'
+    expect(controller.getSnapshot().notices).toMatchObject([{ text: `bedrock/next-model · Low effort · ${context}` }])
+    await controller.activatePanelRow({ label: 'High', description: '', value: 'effort:high' })
+    controller.dismissPanel()
+    expect(controller.getSnapshot().notices).toMatchObject([{ text: `bedrock/next-model · High effort · ${context}` }])
+  })
+
+  it('keeps a late context lookup with its original model selection', async () => {
+    const target = backend()
+    target.switchModel = async (id) => id
+    let resolve!: (window: { tokens: number; source: 'modelLimit' }) => void
+    target.contextWindowInfo = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolve = done
+          })
+      )
+      .mockResolvedValue({ tokens: 64_000, source: 'harnessCap' })
+    const controller = new ChatController(target)
+    await controller.submit('/model first')
+    await controller.submit('/model second')
+    resolve({ tokens: 32_000, source: 'modelLimit' })
+    await vi.waitFor(() =>
+      expect(controller.getSnapshot().notices.map(({ text }) => text)).toEqual([
+        'first · 32k context (model limit)',
+        'second · 64k context (harness cap)',
+      ])
+    )
+  })
+
+  it('confirms the resolved model when context discovery fails during a live turn', async () => {
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const target = backend(async function* () {
+      yield { type: 'textDelta', text: 'Working' }
+      await gate
+      return { stopReason: 'endTurn' }
+    })
+    target.switchModel = async () => 'claude-sonnet-4-6'
+    target.contextWindowInfo = async () => {
+      throw new Error('provider offline')
+    }
+    const controller = new ChatController(target)
+    try {
+      const running = controller.submit('start')
+      await vi.waitFor(() => expect(controller.getSnapshot().status).toBe('running'))
+      await controller.submit('/model alias')
+      expect(controller.getSnapshot().notices).toMatchObject([
+        { status: 'delivered', text: 'For the next model call: Claude Sonnet 4.6 · Context window unknown' },
+      ])
+      finish()
+      await running
+    } finally {
+      finish()
+      await controller.dispose()
+    }
   })
 
   it('sets effort from /effort and opens an effort-only panel without an argument', async () => {
@@ -2559,7 +2626,7 @@ describe('ChatController', () => {
     expect(controller.getSnapshot().runtime.model).toBe(latestId)
     expect(controller.getSnapshot().notices[1]).toMatchObject({
       status: 'delivered',
-      text: 'Model changed to bedrock/latest-model',
+      text: 'bedrock/latest-model · Context window unknown',
     })
   })
 
